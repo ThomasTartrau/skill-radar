@@ -11,7 +11,7 @@
 
 # skill-radar
 
-[![CI](https://img.shields.io/gitlab/pipeline-status/thomastartrau%2Fskill-radar?branch=main&style=for-the-badge&logo=gitlab&logoColor=white&label=CI)](https://gitlab.com/thomastartrau/skill-radar/-/pipelines)
+[![CI](https://gitlab.com/thomastartrau/skill-radar/badges/main/pipeline.svg)](https://gitlab.com/thomastartrau/skill-radar/-/pipelines)
 [![Crates.io](https://img.shields.io/crates/v/skill-radar?style=for-the-badge&logo=rust&logoColor=white)](https://crates.io/crates/skill-radar)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 
