@@ -43,14 +43,7 @@ cargo-check:
 unit-tests:
   stage: test
   script:
-    - cargo test --lib
-  needs:
-    - cargo-check
-
-doc-tests:
-  stage: test
-  script:
-    - cargo test --doc
+    - cargo test
   needs:
     - cargo-check
 
