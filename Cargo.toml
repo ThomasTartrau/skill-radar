@@ -1,0 +1,32 @@
+[package]
+name = "skill-radar"
+version = "0.1.0"
+edition = "2021"
+description = "Detect repetitive patterns in Claude Code sessions and suggest skills to create"
+license = "MIT"
+repository = "https://gitlab.com/thomastartrau/skill-radar"
+keywords = ["claude", "skills", "patterns", "cli", "automation"]
+categories = ["command-line-utilities"]
+exclude = [".cargo/", ".gitlab-ci.yml", ".releaserc.json"]
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+strsim = "0.11"
+dirs = "6"
+chrono = { version = "0.4", features = ["serde"] }
+colored = "3"
+regex = "1"
+dialoguer = "0.12"
+console = "0.16"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+panic = "abort"
+codegen-units = 1
