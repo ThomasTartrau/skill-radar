@@ -23,7 +23,7 @@ use crate::generate::create_skill_with_claude;
 use crate::parser::{discover_sessions, extract_messages};
 use crate::scorer::score_clusters;
 use crate::suggest::{display_suggestions, generate_suggestions};
-use crate::types::ScanCache;
+use crate::types::{truncate, ScanCache};
 
 #[derive(Parser)]
 #[command(
@@ -50,6 +50,10 @@ struct Cli {
     /// Show sample messages per cluster
     #[arg(short, long)]
     verbose: bool,
+
+    /// Include suggestions that match existing skills (hidden by default)
+    #[arg(long)]
+    include_existing: bool,
 }
 
 fn main() {
@@ -130,12 +134,27 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     write_cache(&scan_cache)?;
 
     // === SUGGEST ===
-    let suggestions = generate_suggestions(&clusters, &claude, cli.top, cli.min_frequency);
+    let all_suggestions = generate_suggestions(&clusters, &claude, cli.top, cli.min_frequency);
+
+    // Filter out suggestions that match existing skills (unless --include-existing)
+    let (suggestions, filtered_count) = if cli.include_existing {
+        (all_suggestions, 0)
+    } else {
+        let total = all_suggestions.len();
+        let kept: Vec<_> = all_suggestions
+            .into_iter()
+            .filter(|s| s.existing_match.is_none())
+            .collect();
+        let filtered = total - kept.len();
+        (kept, filtered)
+    };
+
     display_suggestions(
         &suggestions,
         sessions.len(),
         clusters.iter().map(|c| c.frequency).sum(),
         cli.verbose,
+        filtered_count,
     );
 
     if suggestions.is_empty() {
@@ -147,12 +166,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let items: Vec<String> = suggestions
         .iter()
         .map(|s| {
-            let sample: String = s.cluster.sample_raw.chars().take(50).collect();
-            let sample = if s.cluster.sample_raw.chars().count() > 50 {
-                format!("{sample}...")
-            } else {
-                sample
-            };
+            let sample = truncate(&s.cluster.sample_raw, 50);
             format!(
                 "/{:<20} {:>3}x used  \"{}\"",
                 s.suggested_name, s.cluster.frequency, sample

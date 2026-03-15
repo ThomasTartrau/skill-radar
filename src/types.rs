@@ -1,5 +1,15 @@
 use serde::{Deserialize, Serialize};
 
+/// Truncate a string to `max_chars` characters, appending "..." if truncated.
+pub fn truncate(s: &str, max_chars: usize) -> String {
+    if s.chars().count() > max_chars {
+        let t: String = s.chars().take(max_chars).collect();
+        format!("{t}...")
+    } else {
+        s.to_string()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawMessage {
     pub content: String,
@@ -47,5 +57,31 @@ pub struct ScanCache {
 pub struct ExistingSkill {
     pub name: String,
     pub description: String,
+    pub trigger_phrases: Vec<String>,
     pub path: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_short_string() {
+        assert_eq!(truncate("hello", 10), "hello");
+    }
+
+    #[test]
+    fn truncate_long_string() {
+        assert_eq!(truncate("hello world", 5), "hello...");
+    }
+
+    #[test]
+    fn truncate_exact_boundary() {
+        assert_eq!(truncate("hello", 5), "hello");
+    }
+
+    #[test]
+    fn truncate_unicode_safe() {
+        assert_eq!(truncate("café résumé", 4), "café...");
+    }
 }

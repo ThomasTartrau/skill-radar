@@ -5,6 +5,7 @@ use std::process::Command;
 use colored::Colorize;
 
 use crate::cache::cache_dir;
+use crate::types::truncate;
 
 const SKILL_CREATOR_GITHUB_URL: &str = "https://raw.githubusercontent.com/anthropics/claude-plugins-official/main/plugins/skill-creator/skills/skill-creator/SKILL.md";
 
@@ -111,15 +112,7 @@ pub fn create_skill_with_claude(
     let samples_text = samples
         .iter()
         .enumerate()
-        .map(|(i, s)| {
-            let truncated: String = if s.chars().count() > 200 {
-                let t: String = s.chars().take(200).collect();
-                format!("{t}...")
-            } else {
-                s.clone()
-            };
-            format!("  {}. \"{}\"", i + 1, truncated)
-        })
+        .map(|(i, s)| format!("  {}. \"{}\"", i + 1, truncate(s, 200)))
         .collect::<Vec<_>>()
         .join("\n");
 

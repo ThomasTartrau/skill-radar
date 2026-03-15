@@ -1,18 +1,10 @@
+use std::collections::HashMap;
 use std::process::Command;
 
 use colored::Colorize;
 
 use crate::existing::{discover_existing_skills, find_existing_match};
-use crate::types::{Cluster, Suggestion};
-
-fn truncate(s: &str, max_chars: usize) -> String {
-    if s.chars().count() > max_chars {
-        let t: String = s.chars().take(max_chars).collect();
-        format!("{t}...")
-    } else {
-        s.to_string()
-    }
-}
+use crate::types::{truncate, Cluster, ExistingSkill, Suggestion};
 
 pub fn generate_suggestions(
     clusters: &[Cluster],
@@ -29,15 +21,22 @@ pub fn generate_suggestions(
         .take(top)
         .collect();
 
-    // Generate names via Claude in one batch call
-    let mut names = generate_names_with_claude(&filtered);
+    // Generate names AND detect semantic matches via Claude in one batch call
+    let (mut names, semantic_matches) = generate_names_with_claude(&filtered, &existing);
     deduplicate_names(&mut names);
 
     filtered
         .into_iter()
         .enumerate()
         .map(|(i, cluster)| {
-            let existing_match = find_existing_match(cluster, &existing);
+            // Local matching (improved multi-signal)
+            let local_match = find_existing_match(cluster, &existing);
+            // Semantic matching from Claude
+            let semantic_match = semantic_matches.get(&i).cloned();
+
+            // Merge: prefer semantic match if available, fallback to local
+            let existing_match = semantic_match.or(local_match);
+
             let suggested_name = names
                 .get(i)
                 .cloned()
@@ -55,10 +54,13 @@ pub fn generate_suggestions(
         .collect()
 }
 
-/// Call `claude` CLI once to name all clusters
-fn generate_names_with_claude(clusters: &[&Cluster]) -> Vec<String> {
+/// Call `claude` CLI once to name all clusters AND detect existing skill matches
+fn generate_names_with_claude(
+    clusters: &[&Cluster],
+    existing: &[ExistingSkill],
+) -> (Vec<String>, HashMap<usize, String>) {
     if clusters.is_empty() {
-        return Vec::new();
+        return (Vec::new(), HashMap::new());
     }
 
     // Build the prompt with all cluster samples
@@ -71,14 +73,34 @@ fn generate_names_with_claude(clusters: &[&Cluster]) -> Vec<String> {
          - kebab-case only, lowercase\n\
          - 2-3 words maximum\n\
          - Describe what the user WANTS TO DO, not what they say\n\
-         - No generic names like 'do-task' or 'run-command'\n\n\
-         Reply with ONLY the names, one per line, numbered to match. No explanations.\n\n",
+         - No generic names like 'do-task' or 'run-command'\n\n",
     );
 
+    prompt.push_str("PATTERNS:\n");
     for (i, cluster) in clusters.iter().enumerate() {
         let sample = truncate(&cluster.sample_raw, 200);
         prompt.push_str(&format!("{}. \"{}\"\n", i + 1, sample));
     }
+
+    // Add existing skills context for semantic matching
+    if !existing.is_empty() {
+        prompt.push_str("\nEXISTING SKILLS (already installed by the user):\n");
+        for skill in existing {
+            let desc = truncate(&skill.description, 100);
+            prompt.push_str(&format!("- /{}: {}\n", skill.name, desc));
+        }
+        prompt.push_str(
+            "\nAfter the names, add a MATCHES section identifying which patterns are ALREADY \
+             covered by an existing skill. Only flag a match if the pattern's intent is clearly \
+             the same as an existing skill.\n\
+             Format:\nMATCHES:\n<number>=<existing-skill-name>\n\
+             If no matches, write: MATCHES: none\n",
+        );
+    }
+
+    prompt.push_str(
+        "\nReply with ONLY the numbered names first, then the MATCHES section. No explanations.\n",
+    );
 
     eprintln!("  {} Generating skill names with Claude...", "~".cyan());
 
@@ -93,22 +115,24 @@ fn generate_names_with_claude(clusters: &[&Cluster]) -> Vec<String> {
     match output {
         Ok(out) if out.status.success() => {
             let response = String::from_utf8_lossy(&out.stdout).to_string();
-            parse_claude_names(&response, clusters.len())
+            parse_claude_response(&response, clusters.len())
         }
         Ok(out) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
             eprintln!("  {} Claude naming failed: {}", "!".yellow(), stderr.trim());
-            clusters
+            let names = clusters
                 .iter()
                 .map(|c| fallback_name(&c.representative))
-                .collect()
+                .collect();
+            (names, HashMap::new())
         }
         Err(e) => {
             eprintln!("  {} Could not run claude CLI: {}", "!".yellow(), e);
-            clusters
+            let names = clusters
                 .iter()
                 .map(|c| fallback_name(&c.representative))
-                .collect()
+                .collect();
+            (names, HashMap::new())
         }
     }
 }
@@ -128,7 +152,25 @@ fn sanitize_skill_name(name: &str) -> String {
         .to_string()
 }
 
-/// Parse Claude's response: expect lines like "1. commit-push" or just "commit-push"
+/// Parse Claude's response: names + optional MATCHES section
+fn parse_claude_response(response: &str, expected: usize) -> (Vec<String>, HashMap<usize, String>) {
+    // Split at MATCHES section (case-insensitive search, safe for ASCII keyword)
+    let lower = response.to_lowercase();
+    let (names_section, matches_section) = if let Some(idx) = lower.find("matches:") {
+        (&response[..idx], Some(&response[idx..]))
+    } else {
+        (response, None)
+    };
+
+    let names = parse_claude_names(names_section, expected);
+    let matches = matches_section
+        .map(parse_matches_section)
+        .unwrap_or_default();
+
+    (names, matches)
+}
+
+/// Parse Claude's name lines: expect lines like "1. commit-push" or just "commit-push"
 fn parse_claude_names(response: &str, expected: usize) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
 
@@ -164,6 +206,33 @@ fn parse_claude_names(response: &str, expected: usize) -> Vec<String> {
     }
 
     names
+}
+
+/// Parse the MATCHES section: "MATCHES:\n1=commit-push\n3=lint-check"
+fn parse_matches_section(section: &str) -> HashMap<usize, String> {
+    let mut matches = HashMap::new();
+
+    for line in section.lines().skip(1) {
+        // skip the "MATCHES:" header line
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.to_lowercase() == "none" {
+            continue;
+        }
+
+        // Parse "1=skill-name" or "1 = skill-name"
+        if let Some((num_str, skill_name)) = trimmed.split_once('=') {
+            let num_str = num_str.trim();
+            let skill_name = skill_name.trim().trim_matches('/').to_string();
+
+            if let Ok(num) = num_str.parse::<usize>() {
+                if num > 0 && !skill_name.is_empty() {
+                    matches.insert(num - 1, skill_name); // Convert 1-indexed to 0-indexed
+                }
+            }
+        }
+    }
+
+    matches
 }
 
 /// Deduplicate skill names by appending -2, -3, etc.
@@ -207,6 +276,7 @@ pub fn display_suggestions(
     total_sessions: usize,
     total_messages: usize,
     verbose: bool,
+    filtered_count: usize,
 ) {
     println!();
     println!(
@@ -220,7 +290,7 @@ pub fn display_suggestions(
     println!("  {}", "─".repeat(55));
     println!();
 
-    if suggestions.is_empty() {
+    if suggestions.is_empty() && filtered_count == 0 {
         println!("  No patterns detected with enough frequency.");
         println!("  Try lowering the threshold: skill-radar scan --threshold 0.65");
         return;
@@ -256,6 +326,17 @@ pub fn display_suggestions(
                 println!("         {}. {}", i + 1, truncated.dimmed());
             }
         }
+        println!();
+    }
+
+    if filtered_count > 0 {
+        println!(
+            "  {} {} suggestion{} hidden (already covered by existing skills). Use {} to show.",
+            "i".cyan().bold(),
+            filtered_count,
+            if filtered_count > 1 { "s" } else { "" },
+            "--include-existing".bold()
+        );
         println!();
     }
 }
@@ -347,6 +428,43 @@ mod tests {
         assert_eq!(names, vec!["foo-bar", "hack"]);
     }
 
+    // --- parse_claude_response (names + matches) ---
+
+    #[test]
+    fn parse_response_with_matches() {
+        let response =
+            "1. commit-push\n2. rust-lint\n3. open-fork\n\nMATCHES:\n1=commit-push\n3=open-fork\n";
+        let (names, matches) = parse_claude_response(response, 3);
+        assert_eq!(names, vec!["commit-push", "rust-lint", "open-fork"]);
+        assert_eq!(matches.get(&0), Some(&"commit-push".to_string()));
+        assert_eq!(matches.get(&2), Some(&"open-fork".to_string()));
+        assert_eq!(matches.get(&1), None);
+    }
+
+    #[test]
+    fn parse_response_without_matches() {
+        let response = "1. commit-push\n2. rust-lint\n";
+        let (names, matches) = parse_claude_response(response, 2);
+        assert_eq!(names, vec!["commit-push", "rust-lint"]);
+        assert!(matches.is_empty());
+    }
+
+    #[test]
+    fn parse_response_with_matches_none() {
+        let response = "1. commit-push\n2. rust-lint\n\nMATCHES: none\n";
+        let (names, matches) = parse_claude_response(response, 2);
+        assert_eq!(names, vec!["commit-push", "rust-lint"]);
+        assert!(matches.is_empty());
+    }
+
+    #[test]
+    fn parse_matches_section_with_slashes() {
+        let section = "MATCHES:\n1=/commit-push\n2 = /lint-check\n";
+        let matches = parse_matches_section(section);
+        assert_eq!(matches.get(&0), Some(&"commit-push".to_string()));
+        assert_eq!(matches.get(&1), Some(&"lint-check".to_string()));
+    }
+
     // --- deduplicate_names ---
 
     #[test]
@@ -398,27 +516,5 @@ mod tests {
     #[test]
     fn fallback_only_short_words() {
         assert_eq!(fallback_name("do it"), "unnamed-skill");
-    }
-
-    // --- truncate ---
-
-    #[test]
-    fn truncate_short_string() {
-        assert_eq!(truncate("hello", 10), "hello");
-    }
-
-    #[test]
-    fn truncate_long_string() {
-        assert_eq!(truncate("hello world", 5), "hello...");
-    }
-
-    #[test]
-    fn truncate_exact_boundary() {
-        assert_eq!(truncate("hello", 5), "hello");
-    }
-
-    #[test]
-    fn truncate_unicode_safe() {
-        assert_eq!(truncate("café résumé", 4), "café...");
     }
 }
