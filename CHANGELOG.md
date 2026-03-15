@@ -1,3 +1,9 @@
+## [1.1.0](https://gitlab.com/ThomasTartrau/skill-radar/compare/v1.0.1...v1.1.0) (2026-03-15)
+
+### Features
+
+* filter out suggestions matching existing skills ([3a2731b](https://gitlab.com/ThomasTartrau/skill-radar/commit/3a2731b9feb9416306290acc66522b18c9ecd827))
+
 ## [1.0.1](https://gitlab.com/ThomasTartrau/skill-radar/compare/v1.0.0...v1.0.1) (2026-03-13)
 
 ### Bug Fixes
